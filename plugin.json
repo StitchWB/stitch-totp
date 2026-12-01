@@ -54,10 +54,6 @@
         "readonly": false
       },
       {
-        "name": "import_secrets",
-        "readonly": false
-      },
-      {
         "name": "generate_secret",
         "readonly": true
       },
@@ -245,8 +241,8 @@
     },
     {
       "title": {
-        "ru": "Идемпотентный импорт ключей из ядра (import_secrets)",
-        "en": "Idempotent key import from core storage (import_secrets)"
+        "ru": "Идемпотентный импорт ключей из ядра (host-internal `_spi_import_secrets`)",
+        "en": "Idempotent key import from core storage (host-internal `_spi_import_secrets`)"
       },
       "status": "stable"
     }

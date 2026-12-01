@@ -14,8 +14,11 @@ codes, and exposes the keys to the Stitch client UI as a declarative page.
 ## Commands
 
 `list_keys`, `add_key`, `update_key`, `remove_key`, `link_key`, `claim_key`, `share_group`,
-`unshare_group`, `import_secrets`, `generate_secret`, `generate_code`, `verify_code`,
-`count_owned_keys`.
+`unshare_group`, `generate_secret`, `generate_code`, `verify_code`, `count_owned_keys`.
+
+`_spi_import_secrets` remains registered inside the plugin process for the host's admin-only
+`migrate_totp_to_plugin` path, but is deliberately not contributed as a user-dispatchable
+plugin command.
 
 ## Layout
 

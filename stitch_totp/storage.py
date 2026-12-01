@@ -80,7 +80,7 @@ def migrate(db_path: str) -> None:
 def _key_to_dict(
     row: sqlite3.Row,
     *,
-    secret: str,
+    secret: str | None,
     uid: int | None,
 ) -> dict[str, Any]:
     """Serialize a totp_keys row (camelCase, mirrors core _key_to_dict)."""
@@ -119,11 +119,44 @@ def _fetch_visible(conn: sqlite3.Connection, key_id: str, uid: int | None):
     ).fetchone()
 
 
+def _is_owner_or_admin(row: sqlite3.Row, uid: int | None, caller_role: str | None) -> bool:
+    """Mutation/secret-export authority mirroring core TOTP semantics.
+
+    Instance sharing makes a key visible and usable for OTP generation, but
+    does not transfer control of the seed-bearing row.  Only the row owner or
+    an admin may mutate it or receive its permanent seed in a response.
+    """
+    return caller_role == "admin" or (uid is not None and row["owner_id"] == uid)
+
+
+def _enforce_mutation_authority(
+    row: sqlite3.Row, uid: int | None, caller_role: str | None
+) -> None:
+    if not _is_owner_or_admin(row, uid, caller_role):
+        raise ValueError("Only the key owner or an admin may modify this TOTP key")
+
+
+def _response_secret(
+    row: sqlite3.Row, uid: int | None, caller_role: str | None
+) -> str | None:
+    if not _is_owner_or_admin(row, uid, caller_role):
+        return None
+    return crypto.decrypt_lenient(row["secret"])
+
+
 # ── Commands ──────────────────────────────────────────────────────────────
 
 
-def list_keys(db_path: str, uid: int | None) -> list[dict[str, Any]]:
-    """Return all TOTP keys visible to *uid* (secrets decrypted)."""
+def list_keys(
+    db_path: str, uid: int | None, caller_role: str | None = None
+) -> list[dict[str, Any]]:
+    """Return TOTP keys visible to *uid* with caller-scoped seed redaction.
+
+    Rows remain visible when shared (NULL owner), but the permanent Base32
+    seed is included only for the row owner or an admin.  Non-owners receive
+    ``secret=None`` while retaining metadata needed for intended OTP-use
+    flows.
+    """
     where, args = _visible_where(uid)
     conn = _connect(db_path)
     try:
@@ -133,7 +166,32 @@ def list_keys(db_path: str, uid: int | None) -> list[dict[str, Any]]:
         ).fetchall()
         return [
             _key_to_dict(
-                row, secret=crypto.decrypt_lenient(row["secret"]), uid=uid
+                row,
+                secret=_response_secret(row, uid, caller_role),
+                uid=uid,
+            )
+            for row in rows
+        ]
+    finally:
+        conn.close()
+
+
+def list_keys_raw(db_path: str) -> list[dict[str, Any]]:
+    """Operator/internal raw store view: every row, seeds included.
+
+    This is not registered as a user-dispatchable command; it backs the
+    host-internal TotpProvider.list_keys SPI compatibility method.
+    """
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT * FROM totp_keys ORDER BY created_at"
+        ).fetchall()
+        return [
+            _key_to_dict(
+                row,
+                secret=crypto.decrypt_lenient(row["secret"]),
+                uid=None,
             )
             for row in rows
         ]
@@ -198,7 +256,12 @@ def add_key(db_path: str, params: dict[str, Any], uid: int | None) -> dict[str, 
         conn.close()
 
 
-def update_key(db_path: str, params: dict[str, Any], uid: int | None) -> dict[str, Any]:
+def update_key(
+    db_path: str,
+    params: dict[str, Any],
+    uid: int | None,
+    caller_role: str | None = None,
+) -> dict[str, Any]:
     """Update label, issuer, accountId, or enabled for an existing key."""
     key_id = params.get("id") or params.get("keyId") or params.get("key_id")
     if not key_id:
@@ -209,6 +272,7 @@ def update_key(db_path: str, params: dict[str, Any], uid: int | None) -> dict[st
         row = _fetch_visible(conn, str(key_id), uid)
         if row is None:
             raise ValueError(f"TOTP key not found: {key_id}")
+        _enforce_mutation_authority(row, uid, caller_role)
 
         label = params["label"] if "label" in params else row["label"]
         if "issuer" in params:
@@ -236,13 +300,20 @@ def update_key(db_path: str, params: dict[str, Any], uid: int | None) -> dict[st
             "SELECT * FROM totp_keys WHERE id = ?", (str(key_id),)
         ).fetchone()
         return _key_to_dict(
-            row, secret=crypto.decrypt_lenient(row["secret"]), uid=uid
+            row,
+            secret=_response_secret(row, uid, caller_role),
+            uid=uid,
         )
     finally:
         conn.close()
 
 
-def remove_key(db_path: str, params: dict[str, Any], uid: int | None) -> dict[str, Any]:
+def remove_key(
+    db_path: str,
+    params: dict[str, Any],
+    uid: int | None,
+    caller_role: str | None = None,
+) -> dict[str, Any]:
     """Delete a TOTP key by id (and its group shares)."""
     key_id = params.get("id") or params.get("keyId") or params.get("key_id")
     if not key_id:
@@ -253,6 +324,7 @@ def remove_key(db_path: str, params: dict[str, Any], uid: int | None) -> dict[st
         row = _fetch_visible(conn, str(key_id), uid)
         if row is None:
             raise ValueError(f"TOTP key not found: {key_id}")
+        _enforce_mutation_authority(row, uid, caller_role)
         conn.execute(
             "DELETE FROM totp_group_shares WHERE totp_key_id = ?",
             (str(key_id),),
@@ -264,7 +336,12 @@ def remove_key(db_path: str, params: dict[str, Any], uid: int | None) -> dict[st
     return {"success": True, "id": str(key_id)}
 
 
-def link_key(db_path: str, params: dict[str, Any], uid: int | None) -> dict[str, Any]:
+def link_key(
+    db_path: str,
+    params: dict[str, Any],
+    uid: int | None,
+    caller_role: str | None = None,
+) -> dict[str, Any]:
     """Link a TOTP key to an account (or unlink if accountId is null)."""
     key_id = params.get("id") or params.get("keyId") or params.get("key_id")
     account_id = params.get("accountId") or params.get("account_id") or None
@@ -276,6 +353,7 @@ def link_key(db_path: str, params: dict[str, Any], uid: int | None) -> dict[str,
         row = _fetch_visible(conn, str(key_id), uid)
         if row is None:
             raise ValueError(f"TOTP key not found: {key_id}")
+        _enforce_mutation_authority(row, uid, caller_role)
         conn.execute(
             "UPDATE totp_keys SET account_id = ? WHERE id = ?",
             (str(account_id) if account_id else None, str(key_id)),
@@ -285,14 +363,30 @@ def link_key(db_path: str, params: dict[str, Any], uid: int | None) -> dict[str,
             "SELECT * FROM totp_keys WHERE id = ?", (str(key_id),)
         ).fetchone()
         return _key_to_dict(
-            row, secret=crypto.decrypt_lenient(row["secret"]), uid=uid
+            row,
+            secret=_response_secret(row, uid, caller_role),
+            uid=uid,
         )
     finally:
         conn.close()
 
 
-def claim_key(db_path: str, params: dict[str, Any], uid: int | None) -> dict[str, Any]:
-    """Claim a shared (owner NULL) TOTP key for the caller."""
+def claim_key(
+    db_path: str,
+    params: dict[str, Any],
+    uid: int | None,
+    caller_role: str | None = None,
+) -> dict[str, Any]:
+    """Claim a shared (owner NULL) TOTP key for the caller.
+
+    Core ``action.claim`` is hard-admin-only when auth is enabled.  The
+    plugin cannot query the core permission matrix, but because non-admin
+    roles can never hold that permission the enforceable boundary is exact:
+    only an authenticated admin caller may claim.  Claim responses never
+    echo the permanent seed (core behavior).
+    """
+    if caller_role != "admin":
+        raise ValueError("Permission required: action.claim")
     if uid is None:
         raise ValueError("Authentication required to claim a shared key")
     key_id = params.get("id") or params.get("keyId") or params.get("key_id")
@@ -316,9 +410,7 @@ def claim_key(db_path: str, params: dict[str, Any], uid: int | None) -> dict[str
         row = conn.execute(
             "SELECT * FROM totp_keys WHERE id = ?", (str(key_id),)
         ).fetchone()
-        return _key_to_dict(
-            row, secret=crypto.decrypt_lenient(row["secret"]), uid=uid
-        )
+        return _key_to_dict(row, secret=None, uid=uid)
     finally:
         conn.close()
 
