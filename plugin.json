@@ -27,31 +27,38 @@
       },
       {
         "name": "add_key",
-        "readonly": false
+        "readonly": false,
+        "riskCategories": ["secret_access", "plugin_data_mutation"]
       },
       {
         "name": "update_key",
-        "readonly": false
+        "readonly": false,
+        "riskCategories": ["secret_access", "plugin_data_mutation"]
       },
       {
         "name": "remove_key",
-        "readonly": false
+        "readonly": false,
+        "riskCategories": ["plugin_data_mutation"]
       },
       {
         "name": "link_key",
-        "readonly": false
+        "readonly": false,
+        "riskCategories": ["plugin_data_mutation"]
       },
       {
         "name": "claim_key",
-        "readonly": false
+        "readonly": false,
+        "riskCategories": ["plugin_data_mutation"]
       },
       {
         "name": "share_group",
-        "readonly": false
+        "readonly": false,
+        "riskCategories": ["secret_access", "plugin_data_mutation"]
       },
       {
         "name": "unshare_group",
-        "readonly": false
+        "readonly": false,
+        "riskCategories": ["plugin_data_mutation"]
       },
       {
         "name": "generate_secret",
