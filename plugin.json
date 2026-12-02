@@ -13,7 +13,7 @@
   "entry": {
     "module": "stitch_totp"
   },
-  "capabilities": [],
+  "capabilities": ["secrets.read"],
   "outputs": [],
   "signature": "",
   "contributions": {
